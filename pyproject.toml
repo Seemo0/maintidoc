@@ -1,0 +1,26 @@
+[project]
+name = "maintidoc"
+version = "0.1.0"
+description = "MaintiDoc - Étape 1 : RAG Multimodal Agentique (LlamaIndex, CLIP, PGVector, LangChain, Streamlit)"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "llama-index-core",
+    "llama-index-readers-file",
+    "pymupdf",
+    "pillow",
+    "open-clip-torch",
+    "torch",
+    "fastembed",
+    "pgvector",
+    "psycopg[binary]",
+    "langchain",
+    "langchain-openai",
+    "langchain-ollama",
+    "streamlit",
+    "python-dotenv",
+    "numpy",
+    "pytest",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
