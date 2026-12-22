@@ -1,11 +1,14 @@
 import json
+import re
 import numpy as np
 import psycopg
 from pgvector.psycopg import register_vector
+from rank_bm25 import BM25Okapi
 
 from src.config import CLIP_EMBED_DIM, FALLBACK_DIR, PGVECTOR_URL, TEXT_EMBED_DIM
 from src.ingestion.image_processor import embed_images_clip, embed_query_clip, embed_texts
 from src.ingestion.pdf_parser import ExtractedChunk, ExtractedImage
+from src.retrieval.reranker import reciprocal_rank_fusion, rerank_passages
 
 
 class MultimodalStore:
@@ -170,8 +173,128 @@ class MultimodalStore:
         top_idx = np.argsort(scores)[::-1][:k]
         return [{**meta[i], "score": float(scores[i])} for i in top_idx]
 
+    def _all_text_chunks(self) -> list[dict]:
+        if self.backend == "pgvector":
+            with psycopg.connect(self.pg_url) as conn:
+                rows = conn.execute("SELECT source, page, chunk_type, content FROM text_chunks").fetchall()
+            return [{"source": r[0], "page": r[1], "chunk_type": r[2], "content": r[3]} for r in rows]
+        meta_path = FALLBACK_DIR / "metadata.json"
+        if not meta_path.exists():
+            return []
+        return json.loads(meta_path.read_text(encoding="utf-8")).get("text", [])
+
+    def search_bm25(self, query: str, k: int = 6) -> list[dict]:
+        chunks = self._all_text_chunks()
+        if not chunks:
+            return []
+        tokenized_corpus = [re.findall(r"\w+", c["content"].lower()) for c in chunks]
+        bm25 = BM25Okapi(tokenized_corpus)
+        q_tokens = re.findall(r"\w+", query.lower())
+        scores = bm25.get_scores(q_tokens)
+        top_idx = np.argsort(scores)[::-1][:k]
+        return [{**chunks[i], "score": float(scores[i])} for i in top_idx if scores[i] > 0]
+
+    def search_hybrid(self, query: str, k: int = 4, use_reranker: bool = True) -> list[dict]:
+        dense_hits = self.search_text(query, k=max(k * 2, 6))
+        bm25_hits = self.search_bm25(query, k=max(k * 2, 6))
+        fused = reciprocal_rank_fusion(dense_hits, bm25_hits, top_k=max(k * 2, 8))
+        if use_reranker:
+            return rerank_passages(query, fused, top_k=k)
+        return fused[:k]
+
+    def search_images_by_image(self, image_path: str, k: int = 3) -> list[dict]:
+        q_vec = embed_images_clip([image_path])[0]
+        if self.backend == "pgvector":
+            with psycopg.connect(self.pg_url) as conn:
+                register_vector(conn)
+                rows = conn.execute(
+                    """
+                    SELECT source, page, image_path, description, 1 - (embedding <=> %s::vector) AS score
+                    FROM image_chunks
+                    ORDER BY embedding <=> %s::vector
+                    LIMIT %s
+                    """,
+                    (q_vec.tolist(), q_vec.tolist(), k),
+                ).fetchall()
+            return [
+                {"source": r[0], "page": r[1], "image_path": r[2], "description": r[3], "score": float(r[4])}
+                for r in rows
+            ]
+
+        meta_path = FALLBACK_DIR / "metadata.json"
+        vecs_path = FALLBACK_DIR / "vectors.npz"
+        if not meta_path.exists() or not vecs_path.exists():
+            return []
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))["images"]
+        vecs = np.load(vecs_path)["img_vecs"]
+        if len(vecs) == 0:
+            return []
+        scores = vecs @ q_vec
+        top_idx = np.argsort(scores)[::-1][:k]
+        return [{**meta[i], "score": float(scores[i])} for i in top_idx]
+
     def search_images(self, query: str, k: int = 3) -> list[dict]:
         q_vec = embed_query_clip(query)
+        if self.backend == "pgvector":
+            with psycopg.connect(self.pg_url) as conn:
+                register_vector(conn)
+                rows = conn.execute(
+                    """
+                    SELECT source, page, image_path, description, 1 - (embedding <=> %s::vector) AS score
+                    FROM image_chunks
+                    ORDER BY embedding <=> %s::vector
+                    LIMIT %s
+                    """,
+                    (q_vec.tolist(), q_vec.tolist(), k),
+                ).fetchall()
+            return [
+                {"source": r[0], "page": r[1], "image_path": r[2], "description": r[3], "score": float(r[4])}
+                for r in rows
+            ]
+
+        meta_path = FALLBACK_DIR / "metadata.json"
+        vecs_path = FALLBACK_DIR / "vectors.npz"
+        if not meta_path.exists() or not vecs_path.exists():
+            return []
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))["images"]
+        vecs = np.load(vecs_path)["img_vecs"]
+        if len(vecs) == 0:
+            return []
+        scores = vecs @ q_vec
+        top_idx = np.argsort(scores)[::-1][:k]
+        return [{**meta[i], "score": float(scores[i])} for i in top_idx]
+
+    def _all_text_chunks(self) -> list[dict]:
+        if self.backend == "pgvector":
+            with psycopg.connect(self.pg_url) as conn:
+                rows = conn.execute("SELECT source, page, chunk_type, content FROM text_chunks").fetchall()
+            return [{"source": r[0], "page": r[1], "chunk_type": r[2], "content": r[3]} for r in rows]
+        meta_path = FALLBACK_DIR / "metadata.json"
+        if not meta_path.exists():
+            return []
+        return json.loads(meta_path.read_text(encoding="utf-8")).get("text", [])
+
+    def search_bm25(self, query: str, k: int = 6) -> list[dict]:
+        chunks = self._all_text_chunks()
+        if not chunks:
+            return []
+        tokenized_corpus = [re.findall(r"\w+", c["content"].lower()) for c in chunks]
+        bm25 = BM25Okapi(tokenized_corpus)
+        q_tokens = re.findall(r"\w+", query.lower())
+        scores = bm25.get_scores(q_tokens)
+        top_idx = np.argsort(scores)[::-1][:k]
+        return [{**chunks[i], "score": float(scores[i])} for i in top_idx if scores[i] > 0]
+
+    def search_hybrid(self, query: str, k: int = 4, use_reranker: bool = True) -> list[dict]:
+        dense_hits = self.search_text(query, k=max(k * 2, 6))
+        bm25_hits = self.search_bm25(query, k=max(k * 2, 6))
+        fused = reciprocal_rank_fusion(dense_hits, bm25_hits, top_k=max(k * 2, 8))
+        if use_reranker:
+            return rerank_passages(query, fused, top_k=k)
+        return fused[:k]
+
+    def search_images_by_image(self, image_path: str, k: int = 3) -> list[dict]:
+        q_vec = embed_images_clip([image_path])[0]
         if self.backend == "pgvector":
             with psycopg.connect(self.pg_url) as conn:
                 register_vector(conn)

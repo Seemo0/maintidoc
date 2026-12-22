@@ -1,17 +1,20 @@
+import re
 import urllib.request
 from langchain.agents import create_agent
 from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 
+from src.agent.schemas import MaintiDocResponse, SourceCitation
 from src.agent.tools import build_tools
 from src.config import GROQ_API_KEY, GROQ_MODEL, LLM_PROVIDER, OLLAMA_BASE_URL, OLLAMA_MODEL
 from src.ingestion.vector_store import MultimodalStore
 
 SYSTEM_PROMPT = (
     "Tu es MaintiDoc, un assistant documentaire multimodal destiné aux techniciens et ingénieurs. "
-    "Utilise toujours les outils `rechercher_texte_et_tableaux` et/ou `rechercher_images` avant de répondre. "
-    "Cite explicitement le nom du document et les numéros de page des sources utilisées."
+    "Utilise toujours `rechercher_texte_et_tableaux` et/ou `rechercher_images` (ou `analyser_photo_equipement` si une image est jointe) avant de répondre. "
+    "Cite explicitement le nom du fichier PDF et les numéros de page. "
+    "Si les sources sont insuffisantes ou la demande ambiguë, indique l'incertitude et propose une clarification."
 )
 
 
@@ -49,3 +52,49 @@ def create_maintidoc_agent(store: MultimodalStore | None = None):
         checkpointer=InMemorySaver(),
     )
     return agent, store, llm_label
+
+
+def ask_structured(
+    agent,
+    question: str,
+    image_path: str | None = None,
+    thread_id: str = "maintidoc-ui-1",
+) -> MaintiDocResponse:
+    """Interroge l'agent et retourne une sortie structurée Pydantic avec sources et incertitude."""
+    prompt = question
+    if image_path:
+        prompt = f"{question}\n[Photo jointe à analyser : {image_path}]"
+
+    result = agent.invoke(
+        {"messages": [("user", prompt)]},
+        config={"configurable": {"thread_id": thread_id}},
+    )
+    answer = result["messages"][-1].content
+
+    sources: list[SourceCitation] = []
+    images: list[str] = []
+    seen_src: set[tuple[str, int]] = set()
+
+    for m in result["messages"]:
+        if getattr(m, "type", "") != "tool":
+            continue
+        txt = str(m.content)
+        for doc_name, page_str in re.findall(r"\[([^\s|\]]+\.pdf)\s*\|\s*page\s*(\d+)", txt):
+            key = (doc_name, int(page_str))
+            if key not in seen_src:
+                seen_src.add(key)
+                sources.append(SourceCitation(document=doc_name, page=int(page_str)))
+        for img in re.findall(r"\[IMAGE:\s*([^\s|]+)", txt):
+            if img not in images:
+                images.append(img)
+
+    incertitude = "faible" if sources else "elevee"
+    clarification = None if sources else "Précisez le modèle d'équipement ou importez le manuel correspondant."
+
+    return MaintiDocResponse(
+        reponse=answer,
+        sources=sources,
+        incertitude=incertitude,
+        clarification_requise=clarification,
+        images_associees=images,
+    )

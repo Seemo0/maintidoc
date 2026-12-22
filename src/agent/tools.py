@@ -1,20 +1,22 @@
 from langchain_core.tools import tool
+from src.ingestion.image_processor import describe_image
 from src.ingestion.vector_store import MultimodalStore
 
 
 def build_tools(store: MultimodalStore):
-    """Crée les outils de recherche multimodale pour l'agent LangChain."""
+    """Crée les outils de recherche multimodale hybride pour l'agent LangChain."""
 
     @tool
     def rechercher_texte_et_tableaux(requete: str, k: int = 4) -> str:
-        """Recherche les passages textuels, tableaux et légendes d'images les plus pertinents dans les PDF indexés."""
-        results = store.search_text(requete, k=k)
+        """Recherche hybride (BM25 + vecteurs + reranking) dans les passages, tableaux et légendes des PDF."""
+        results = store.search_hybrid(requete, k=k, use_reranker=True)
         if not results:
             return "Aucun passage indexé trouvé."
         blocks = []
         for r in results:
+            score = r.get("rerank_score", r.get("rrf_score", r.get("score", 0.0)))
             blocks.append(
-                f"[{r['source']} | page {r['page']} | type={r['chunk_type']} | score={r['score']:.3f}]\n{r['content']}"
+                f"[{r['source']} | page {r['page']} | type={r['chunk_type']} | score={score:.3f}]\n{r['content']}"
             )
         return "\n\n---\n\n".join(blocks)
 
@@ -31,4 +33,16 @@ def build_tools(store: MultimodalStore):
             )
         return "\n".join(lines)
 
-    return [rechercher_texte_et_tableaux, rechercher_images]
+    @tool
+    def analyser_photo_equipement(chemin_image: str, question: str = "") -> str:
+        """Analyse une photo envoyée par l'utilisateur (VLM) et retrouve les figures similaires dans les manuels (CLIP)."""
+        description = describe_image(chemin_image, question=question)
+        similaires = store.search_images_by_image(chemin_image, k=2)
+        lignes = [f"Analyse visuelle : {description}"]
+        for r in similaires:
+            lignes.append(
+                f"[IMAGE: {r['image_path']} | {r['source']} page {r['page']} | score={r['score']:.3f}] {r['description']}"
+            )
+        return "\n".join(lignes)
+
+    return [rechercher_texte_et_tableaux, rechercher_images, analyser_photo_equipement]
