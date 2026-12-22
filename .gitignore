@@ -6,4 +6,5 @@ __pycache__/
 .env
 data/extracted/
 data/fallback_store/
+data/maintenance.db
 .cache/
