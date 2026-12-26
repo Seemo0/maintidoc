@@ -3,7 +3,7 @@
 **Mohamed Ouallal** — IADATA, Groupe 4  
 Professeur : Mohamed YOUSSFI
 
-Assistant documentaire local pour les techniciens de maintenance : ingestion de manuels PDF (texte, tableaux et figures), recherche hybride multimodale (BM25 + FastEmbed + CLIP + reranker), orchestration **LangGraph** avec serveur **MCP** de maintenance, approbation humaine (**HITL**), API **FastAPI** sécurisée, interface **Streamlit** et bot **Telegram**.
+Assistant documentaire local pour les techniciens de maintenance : ingestion de manuels PDF (texte, tableaux et figures), recherche hybride multimodale (BM25 + FastEmbed + CLIP + reranker), orchestration **LangGraph** avec serveur **MCP** de maintenance, approbation humaine (**HITL**), API **FastAPI** sécurisée, interface **Streamlit** et bot **Discord**.
 
 ---
 
@@ -12,9 +12,9 @@ Assistant documentaire local pour les techniciens de maintenance : ingestion de 
 ```mermaid
 flowchart LR
     U[Technicien] --> UI[Streamlit app.py]
-    U --> TG[Bot Telegram]
+    U --> DC[Bot Discord]
     UI --> API[FastAPI + Auth / RBAC]
-    TG --> API
+    DC --> API
     API --> ORCH[Orchestrateur LangGraph]
     ORCH -->|documentation| DOC[Agent Documentaire]
     ORCH -->|maintenance| MCP[Serveur MCP Maintenance]
@@ -32,7 +32,7 @@ flowchart LR
 | **1 — RAG documentaire** | Extraction LlamaIndex + PyMuPDF, FastEmbed + PGVector (repli local), FastAPI, Streamlit, tests |
 | **2 — Multimodalité & Fine-Tuning** | CLIP (`ViT-B-32`) + analyse photo (`describe_image`), recherche hybride BM25 + RRF + reranker (`nDCG@5` / `MRR@10`), sorties Pydantic (`MaintiDocResponse`) |
 | **3 — Orchestration & MCP** | Graphe LangGraph (`orchestrateur`), serveur MCP (`get_equipment_history`, `get_open_tickets`, `create_ticket`), HITL (`interrupt` + jeton HMAC + idempotence) |
-| **4 — Client, Sécurité & Déploiement** | API FastAPI avec contrôle d'accès par rôle/site, protection anti-injection de prompt, Bot Telegram, Docker Compose, tests & évaluation automatisée |
+| **4 — Client, Sécurité & Déploiement** | API FastAPI avec contrôle d'accès par rôle/site, protection anti-injection de prompt, Bot Discord, Docker Compose, tests & évaluation automatisée |
 
 ---
 
@@ -57,9 +57,9 @@ cp .env.example .env
   ```bash
   .venv/bin/streamlit run app.py
   ```
-- **Bot Telegram** *(optionnel — nécessite `TELEGRAM_BOT_TOKEN` dans `.env`)* :
+- **Bot Discord** *(optionnel — nécessite `DISCORD_BOT_TOKEN` dans `.env`)* :
   ```bash
-  .venv/bin/python -m src.bot.telegram_bot
+  .venv/bin/python -m src.bot.discord_bot
   ```
 
 ### 2. Tests et évaluation

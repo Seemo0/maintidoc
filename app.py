@@ -3,11 +3,12 @@ import streamlit as st
 from langgraph.types import Command
 
 from src.agent.orchestrator import build_maintidoc_orchestrator
+from src.api.auth import ACCOUNTS, check_equipment_access
 from src.config import EXTRACTED_DIR, PDF_DIR
 from src.ingestion.pdf_parser import extract_pdf_content
 
 st.set_page_config(page_title="MaintiDoc — Assistant Multimodal & Agentique", page_icon="🛠️", layout="wide")
-st.title("🛠️ MaintiDoc — Assistant Documentaire & Maintenance (Étapes 1 → 3)")
+st.title("🛠️ MaintiDoc — Assistant Documentaire & Maintenance (Étapes 1 → 4)")
 
 if "orch_bundle" not in st.session_state:
     st.session_state.orch_bundle = build_maintidoc_orchestrator()
@@ -20,15 +21,26 @@ orchestrator, store, db, llm_label = st.session_state.orch_bundle
 THREAD_CFG = {"configurable": {"thread_id": "maintidoc-orch-1"}}
 
 with st.sidebar:
-    st.header("Configuration & Indexation")
-    st.caption(f"LLM actif : **{llm_label}**")
-    st.caption(f"Stockage vectoriel : **{store.backend}**")
+    st.header("1. Compte & Sécurité (Étape 4)")
+    selected_key = st.selectbox(
+        "Profil utilisateur",
+        list(ACCOUNTS.keys()),
+        format_func=lambda k: f"{ACCOUNTS[k].user_id} ({ACCOUNTS[k].role} | sites: {', '.join(ACCOUNTS[k].sites)})",
+    )
+    current_user = ACCOUNTS[selected_key]
+
+    st.divider()
+    st.header("2. Ingestion PDF (Étape 1)")
+    st.caption(f"LLM : **{llm_label}** | Stockage : **{store.backend}**")
 
     uploaded = st.file_uploader("Charger un PDF technique", type=["pdf"])
     if uploaded is not None:
-        target = PDF_DIR / uploaded.name
-        target.write_bytes(uploaded.read())
-        st.success(f"PDF enregistré : {uploaded.name}")
+        if current_user.role not in {"chef_equipe", "admin"}:
+            st.error("Import réservé aux chefs d'équipe et administrateurs.")
+        else:
+            target = PDF_DIR / uploaded.name
+            target.write_bytes(uploaded.read())
+            st.success(f"PDF enregistré : {uploaded.name}")
 
     pdfs = sorted(PDF_DIR.glob("*.pdf"))
     selected_pdf = st.selectbox("PDF disponible", pdfs, format_func=lambda p: p.name if p else "")
@@ -42,7 +54,8 @@ with st.sidebar:
         )
 
     st.divider()
-    uploaded_photo = st.file_uploader("Joindre une photo d'équipement (optionnel)", type=["png", "jpg", "jpeg", "webp"])
+    st.header("3. Photo & Maintenance (Étapes 2–3)")
+    uploaded_photo = st.file_uploader("Joindre une photo d'équipement", type=["png", "jpg", "jpeg", "webp"])
     photo_path = None
     if uploaded_photo is not None:
         photo_dir = EXTRACTED_DIR / "uploads"
@@ -51,6 +64,15 @@ with st.sidebar:
         photo_file.write_bytes(uploaded_photo.read())
         photo_path = str(photo_file)
         st.image(photo_path, caption=f"Photo jointe : {uploaded_photo.name}", width=220)
+
+    eq_lookup = st.selectbox("Consulter un équipement", ["IMP-CASA-01", "PX-200", "COMP-RABAT-02"])
+    if st.button("Voir historique & tickets"):
+        try:
+            check_equipment_access(current_user, eq_lookup)
+            st.write("**Historique :**", db.get_history(eq_lookup))
+            st.write("**Tickets ouverts :**", db.get_open_tickets(eq_lookup))
+        except Exception as exc:
+            st.error(getattr(exc, "detail", str(exc)))
 
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
@@ -62,7 +84,6 @@ for msg in st.session_state.messages:
             if Path(img_path).exists():
                 st.image(img_path, width=360)
 
-# Bloc d'approbation humaine (HITL) si un brouillon de ticket est en attente
 if st.session_state.pending_interrupt is not None:
     intr = st.session_state.pending_interrupt
     with st.warning("⚠️ Approbation humaine requise pour créer le ticket :"):
@@ -90,7 +111,7 @@ if prompt := st.chat_input("Posez une question (doc ou maintenance, ex: Prépare
                 {
                     "demande": prompt,
                     "image_path": photo_path,
-                    "user_id": "technicien",
+                    "user_id": current_user.user_id,
                     "equipment_id": "",
                     "categorie": "",
                     "historique": "",
