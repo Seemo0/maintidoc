@@ -47,7 +47,7 @@ def test_orchestrator_hitl_ticket_flow(tmp_path):
     assert "__interrupt__" in paused
     res = orch.invoke(Command(resume={"approved": True}), config=cfg)
     assert "Ticket enregistré" in res["reponse_finale"]
-    assert '"duplicate": false' in res["reponse_finale"]
+    assert '"status": "ouvert"' in res["reponse_finale"]
 
     # Test annulation
     cfg_cancel = {"configurable": {"thread_id": "test-hitl-cancel"}}
