@@ -19,9 +19,14 @@ SYSTEM_PROMPT = (
 
 
 def _ollama_disponible() -> bool:
+    import json
     try:
         with urllib.request.urlopen(f"{OLLAMA_BASE_URL}/api/tags", timeout=1.5) as resp:
-            return resp.status == 200
+            if resp.status != 200:
+                return False
+            data = json.loads(resp.read().decode("utf-8"))
+            names = {m.get("name", "") for m in data.get("models", [])}
+            return OLLAMA_MODEL in names or f"{OLLAMA_MODEL}:latest" in names
     except Exception:
         return False
 
@@ -58,16 +63,19 @@ def ask_structured(
     agent,
     question: str,
     image_path: str | None = None,
-    thread_id: str = "maintidoc-ui-1",
+    thread_id: str | None = None,
 ) -> MaintiDocResponse:
     """Interroge l'agent et retourne une sortie structurée Pydantic avec sources et incertitude."""
+    import uuid
     prompt = question
     if image_path:
         prompt = f"{question}\n[Photo jointe à analyser : {image_path}]"
 
+    # Utiliser un thread frais si non précisé afin d'éviter d'accumuler les gros contextes RAG
+    tid = thread_id or f"rag-{uuid.uuid4().hex[:8]}"
     result = agent.invoke(
         {"messages": [("user", prompt)]},
-        config={"configurable": {"thread_id": thread_id}},
+        config={"configurable": {"thread_id": tid}},
     )
     answer = result["messages"][-1].content
 

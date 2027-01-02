@@ -10,6 +10,7 @@ from langgraph.types import interrupt
 
 from src.agent.rag_agent import ask_structured, create_maintidoc_agent, get_llm
 from src.config import MCP_MAINTENANCE_URL
+from src.ingestion.image_processor import describe_image
 from src.ingestion.vector_store import MultimodalStore
 from src.mcp.maintenance_db import MaintenanceDB, compute_approval_token
 
@@ -79,11 +80,77 @@ def build_maintidoc_orchestrator(store: MultimodalStore | None = None, db: Maint
         return "consulter_maintenance" if state["categorie"] == "maintenance" else "agent_documentaire"
 
     def noeud_documentaire(state: MaintiDocState) -> dict:
-        resp = ask_structured(rag_agent, state["demande"], image_path=state.get("image_path"))
+        all_chunks = store._all_text_chunks()
+        indexed_names = sorted({c["source"] for c in all_chunks})
+        q_low = state["demande"].lower()
+        q_words = [w for w in re.findall(r"\w+", q_low) if len(w) >= 2]
+
+        # Si la question mentionne un nom de fichier indexé (ex: "cv", "cours_1", "attention"), cibler ce PDF
+        matched_sources = [
+            name for name in indexed_names
+            if any(w in name.lower() for w in q_words if w not in {"the", "from", "with", "tell", "me", "pdf", "file", "uploaded", "what", "about", "que", "est", "les", "des", "dans", "pour", "sur"})
+        ]
+
+        if matched_sources:
+            target_chunks = [c for c in all_chunks if c["source"] in matched_sources]
+            hits = store.search_hybrid(state["demande"], k=10, use_reranker=True)
+            filtered_hits = [h for h in hits if h["source"] in matched_sources][:3]
+            if not filtered_hits:
+                filtered_hits = target_chunks[:3]
+            hits = filtered_hits
+        else:
+            hits = store.search_hybrid(state["demande"], k=3, use_reranker=True)
+
+        sources = []
+        seen = set()
+        ctx_blocks = []
+        for h in hits:
+            key = (h["source"], h["page"])
+            if key not in seen:
+                seen.add(key)
+                sources.append({"document": h["source"], "page": h["page"]})
+            ctx_blocks.append(f"[{h['source']} | page {h['page']}]\n{h['content'][:700]}")
+
+        images = []
+        image_desc = ""
+        if state.get("image_path"):
+            image_desc = describe_image(state["image_path"], question=state["demande"])
+            img_hits = store.search_images_by_image(state["image_path"], k=2)
+            images = [im["image_path"] for im in img_hits]
+        elif matched_sources:
+            img_hits = store.search_images(state["demande"], k=6)
+            images = [im["image_path"] for im in img_hits if im["source"] in matched_sources][:2]
+        else:
+            img_hits = store.search_images(state["demande"], k=2)
+            images = [im["image_path"] for im in img_hits]
+
+        if image_desc:
+            return {
+                "reponse_finale": image_desc,
+                "sources": sources,
+                "images_associees": images,
+            }
+
+        if not ctx_blocks:
+            return {
+                "reponse_finale": "Aucun passage indexé trouvé. Importez et indexez un PDF dans l'onglet **Documents**.",
+                "sources": [],
+                "images_associees": [],
+            }
+
+        indexed_names = sorted({c["source"] for c in store._all_text_chunks()})
+        prompt = (
+            "Tu es MaintiDoc. Réponds UNIQUEMENT à partir des extraits documentaires ci-dessous, "
+            "dans la langue de la question, et cite le nom du fichier et la page.\n\n"
+            f"Fichiers indexés : {', '.join(indexed_names)}\n\n"
+            f"Extraits retrouvés :\n{chr(10).join(ctx_blocks)}\n\n"
+            f"Question : {state['demande']}"
+        )
+        answer = llm.invoke(prompt).content
         return {
-            "reponse_finale": resp.reponse,
-            "sources": [s.model_dump() for s in resp.sources],
-            "images_associees": resp.images_associees,
+            "reponse_finale": answer,
+            "sources": sources,
+            "images_associees": images,
         }
 
     def noeud_consulter_maintenance(state: MaintiDocState) -> dict:

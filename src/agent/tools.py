@@ -7,7 +7,7 @@ def build_tools(store: MultimodalStore):
     """Crée les outils de recherche multimodale hybride pour l'agent LangChain."""
 
     @tool
-    def rechercher_texte_et_tableaux(requete: str, k: int = 4) -> str:
+    def rechercher_texte_et_tableaux(requete: str, k: int = 3) -> str:
         """Recherche hybride (BM25 + vecteurs + reranking) dans les passages, tableaux et légendes des PDF."""
         results = store.search_hybrid(requete, k=k, use_reranker=True)
         if not results:
@@ -15,8 +15,9 @@ def build_tools(store: MultimodalStore):
         blocks = []
         for r in results:
             score = r.get("rerank_score", r.get("rrf_score", r.get("score", 0.0)))
+            extrait = r["content"][:700]
             blocks.append(
-                f"[{r['source']} | page {r['page']} | type={r['chunk_type']} | score={score:.3f}]\n{r['content']}"
+                f"[{r['source']} | page {r['page']} | type={r['chunk_type']} | score={score:.3f}]\n{extrait}"
             )
         return "\n\n---\n\n".join(blocks)
 
